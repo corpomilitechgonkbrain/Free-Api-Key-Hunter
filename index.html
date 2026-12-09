@@ -40,7 +40,7 @@
 <h1>AR-9 // GitHub Key Hunter</h1>
 
 <div class="field">
-  <label for="token">GitHub Personal Access Token (classic or fine-grained, no scopes required)</label>
+  <label for="token">GitHub Personal Access Token</label>
   <input type="password" id="token" placeholder="ghp_... or github_pat_...">
 </div>
 
@@ -54,7 +54,6 @@
 (function() {
   'use strict';
 
-  // Expanded query set — GitHub token prefixes × high-signal file targets
   var QUERIES = [
     'ghp_ filename:.env',
     'ghp_ extension:json',
@@ -136,7 +135,6 @@
     return hits;
   }
 
-  // Build Contents API URL from html_url (e.g. https://github.com/owner/repo/blob/main/path)
   function contentsUrlFromHtmlUrl(htmlUrl) {
     var m = htmlUrl.match(/github\.com\/([^/]+)\/([^/]+)\/blob\/([^/]+)\/(.+)/);
     if (!m) return null;
@@ -167,8 +165,9 @@
     var url = contentsUrlFromHtmlUrl(htmlUrl);
     if (!url) throw new Error('Cannot parse file URL .');
     var resp = await fetch(url, {
+      method: 'GET',
       headers: {
-        'Authorization': 'token ' + token,
+        'Authorization': 'Bearer ' + token,
         'Accept': 'application/vnd.github.raw+json',
         'X-GitHub-Api-Version': '2022-11-28'
       }
@@ -179,7 +178,6 @@
     return await resp.text();
   }
 
-  // Rate-limit-aware wait: read headers per GitHub guidance [citation:7]
   function waitMsFromHeaders(resp, attempt) {
     var retryAfter = resp.headers.get('retry-after');
     if (retryAfter) return Number(retryAfter) * 1000;
@@ -195,8 +193,9 @@
     setStatus('Sweep ' + (qIndex + 1) + '/' + QUERIES.length + ': ' + query);
 
     var resp = await fetch(url, {
+      method: 'GET',
       headers: {
-        'Authorization': 'token ' + token,
+        'Authorization': 'Bearer ' + token,
         'Accept': 'application/vnd.github.text-match+json',
         'X-GitHub-Api-Version': '2022-11-28'
       }
@@ -266,12 +265,11 @@
           if (e.status === 401) break;
           if (e.status === 403 || e.status === 429) {
             var wait = waitMsFromHeaders(e.headers, 0);
-            setStatus(msg + '\nWaiting ' + Math.round(wait / 1000) + 's per rate-limit headers [citation:7].', 'error');
+            setStatus(msg + '\nWaiting ' + Math.round(wait / 1000) + 's per rate-limit headers .', 'error');
             await sleep(wait);
           }
         }
 
-        // Base spacing: 6.5 s under 10 req/min for /search/code
         if (q < QUERIES.length - 1 && !stopFlag) {
           var waited = 0;
           while (waited < 6500 && !stopFlag) { await sleep(500); waited += 500; }
