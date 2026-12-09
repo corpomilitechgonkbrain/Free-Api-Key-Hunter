@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AR-9 GitHub Key Hunter</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: #0a0e14; color: #b3b1ad; font: 14px/1.5 'SF Mono', 'Fira Code', monospace; padding: 2rem; max-width: 960px; margin: 0 auto; }
+  h1 { color: #e6b450; font-size: 1.1rem; font-weight: 500; letter-spacing: 0.05em; border-bottom: 1px solid #1c2530; padding-bottom: 0.75rem; margin-bottom: 1.5rem; }
+  .field { margin-bottom: 1rem; }
+  label { display: block; color: #626a73; font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.08em; margin-bottom: 0.35rem; }
+  input[type="password"] { width: 100%; background: #0d1117; border: 1px solid #1c2530; color: #b3b1ad; padding: 0.6rem 0.75rem; font: inherit; border-radius: 0; outline: none; }
+  input:focus { border-color: #e6b450; }
+  button { background: #e6b450; color: #0a0e14; border: none; padding: 0.65rem 1.5rem; font: inherit; font-weight: 600; cursor: pointer; letter-spacing: 0.03em; margin-right: 0.5rem; margin-bottom: 0.5rem; }
+  button:hover { background: #f0c860; }
+  button:disabled { background: #3a3220; color: #626a73; cursor: default; }
+  button.stop { background: #f07178; color: #0a0e14; }
+  button.stop:hover { background: #ff8a90; }
+  button.small { padding: 0.35rem 0.75rem; font-size: 0.75rem; }
+  #status { margin: 1rem 0; padding: 0.75rem; background: #0d1117; border-left: 2px solid #1c2530; font-size: 0.85rem; min-height: 2.5rem; white-space: pre-wrap; }
+  #status.error { border-left-color: #f07178; color: #f07178; }
+  #status.ok { border-left-color: #c2d94c; color: #c2d94c; }
+  #results { margin-top: 1rem; }
+  .hit { background: #0d1117; border: 1px solid #1c2530; padding: 1rem; margin-bottom: 0.75rem; }
+  .hit .repo { color: #39bae6; font-size: 0.85rem; word-break: break-all; }
+  .hit .url { color: #626a73; font-size: 0.75rem; word-break: break-all; margin: 0.25rem 0; }
+  .hit .match { color: #f07178; font-size: 0.85rem; margin-top: 0.4rem; }
+  .hit .match span { background: #1c2530; padding: 0.1rem 0.3rem; }
+  .hit .actions { margin-top: 0.6rem; }
+  .count { color: #626a73; font-size: 0.8rem; margin-bottom: 0.75rem; }
+  #preview { margin-top: 1.5rem; background: #0d1117; border: 1px solid #1c2530; padding: 1rem; display: none; }
+  #preview .label { color: #626a73; font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.08em; margin-bottom: 0.5rem; }
+  #preview pre { background: #0a0e14; padding: 0.75rem; overflow-x: auto; font-size: 0.8rem; white-space: pre-wrap; word-break: break-all; max-height: 400px; overflow-y: auto; }
+  #preview .close { float: right; cursor: pointer; color: #f07178; font-size: 0.8rem; }
+</style>
+</head>
+<body>
+
+<h1>AR-9 // GitHub Key Hunter</h1>
+
+<div class="field">
+  <label for="token">GitHub Personal Access Token (classic or fine-grained, no scopes required)</label>
+  <input type="password" id="token" placeholder="ghp_... or github_pat_...">
+</div>
+
+<button id="scan">Hunt</button>
+<button id="stop" class="stop" style="display:none">Stop</button>
+<div id="status">Ready. Click Hunt to sweep the built-in query set .</div>
+<div id="results"></div>
+<div id="preview"><span class="close" onclick="document.getElementById('preview').style.display='none'">[close]</span><div class="label" id="preview-label"></div><pre id="preview-content"></pre></div>
+
+<script>
+(function() {
+  'use strict';
+
+  // Expanded query set — GitHub token prefixes × high-signal file targets
+  var QUERIES = [
+    'ghp_ filename:.env',
+    'ghp_ extension:json',
+    'ghp_ extension:yml',
+    'ghp_ extension:yaml',
+    'ghp_ filename:config',
+    'ghp_ language:python',
+    'ghp_ language:javascript',
+    'github_pat_ filename:.env',
+    'github_pat_ extension:json',
+    'github_pat_ extension:yml',
+    'gho_ filename:.env',
+    'gho_ extension:json',
+    'ghu_ filename:.env',
+    'ghs_ filename:.env',
+    'ghr_ filename:.env',
+    'ghp_ in:file',
+    'github_pat_ in:file'
+  ];
+
+  var PATTERNS = [
+    { name: 'GitHub PAT (classic)', re: /ghp_[0-9a-zA-Z]{36}/g },
+    { name: 'GitHub PAT (fine-grained)', re: /github_pat_[0-9a-zA-Z_]{82}/g },
+    { name: 'GitHub OAuth', re: /gho_[0-9a-zA-Z]{36}/g },
+    { name: 'GitHub User-to-Server', re: /ghu_[0-9a-zA-Z]{36}/g },
+    { name: 'GitHub Server-to-Server', re: /ghs_[0-9a-zA-Z]{36}/g },
+    { name: 'GitHub Refresh', re: /ghr_[0-9a-zA-Z]{36}/g }
+  ];
+
+  var tokenEl = document.getElementById('token');
+  var scanBtn = document.getElementById('scan');
+  var stopBtn = document.getElementById('stop');
+  var statusEl = document.getElementById('status');
+  var resultsEl = document.getElementById('results');
+  var previewEl = document.getElementById('preview');
+  var previewLabel = document.getElementById('preview-label');
+  var previewContent = document.getElementById('preview-content');
+
+  var running = false;
+  var stopFlag = false;
+  var seenKeys = {};
+  var allHits = [];
+
+  function setStatus(msg, cls) {
+    statusEl.textContent = msg;
+    statusEl.className = cls || '';
+  }
+
+  function esc(s) {
+    var d = document.createElement('div');
+    d.textContent = s;
+    return d.innerHTML;
+  }
+
+  function sleep(ms) {
+    return new Promise(function(res) { setTimeout(res, ms); });
+  }
+
+  function extractText(item) {
+    var parts = [];
+    var matches = item.text_matches || [];
+    for (var i = 0; i < matches.length; i++) {
+      if (matches[i].fragment) parts.push(matches[i].fragment);
+    }
+    return parts.join('\n');
+  }
+
+  function scanText(text) {
+    var hits = [];
+    for (var p = 0; p < PATTERNS.length; p++) {
+      var pat = PATTERNS[p];
+      pat.re.lastIndex = 0;
+      var m;
+      while ((m = pat.re.exec(text)) !== null) {
+        hits.push({ name: pat.name, value: m[0] });
+        if (m.index === pat.re.lastIndex) pat.re.lastIndex++;
+      }
+    }
+    return hits;
+  }
+
+  // Build Contents API URL from html_url (e.g. https://github.com/owner/repo/blob/main/path)
+  function contentsUrlFromHtmlUrl(htmlUrl) {
+    var m = htmlUrl.match(/github\.com\/([^/]+)\/([^/]+)\/blob\/([^/]+)\/(.+)/);
+    if (!m) return null;
+    return 'https://api.github.com/repos/' + m[1] + '/' + m[2] + '/contents/' + m[4] + '?ref=' + m[3];
+  }
+
+  function renderResults() {
+    if (allHits.length === 0) {
+      resultsEl.innerHTML = '<div class="count">No key patterns matched yet.</div>';
+      return;
+    }
+    var html = '<div class="count">' + allHits.length + ' unique key(s) found across ' + QUERIES.length + ' sweep(s).</div>';
+    for (var i = 0; i < allHits.length; i++) {
+      var h = allHits[i];
+      html += '<div class="hit" data-idx="' + i + '">';
+      html += '<div class="repo">' + esc(h.repo) + '</div>';
+      html += '<div class="url">' + esc(h.url) + '</div>';
+      html += '<div class="match">' + esc(h.name) + ': <span>' + esc(h.value.substring(0, 40)) + (h.value.length > 40 ? '…' : '') + '</span></div>';
+      html += '<div class="actions">';
+      html += '<button class="small" onclick="AR9.preview(' + i + ')">Preview</button>';
+      html += '<button class="small" onclick="AR9.download(' + i + ')">Download</button>';
+      html += '</div></div>';
+    }
+    resultsEl.innerHTML = html;
+  }
+
+  async function fetchFileContent(htmlUrl, token) {
+    var url = contentsUrlFromHtmlUrl(htmlUrl);
+    if (!url) throw new Error('Cannot parse file URL .');
+    var resp = await fetch(url, {
+      headers: {
+        'Authorization': 'token ' + token,
+        'Accept': 'application/vnd.github.raw+json',
+        'X-GitHub-Api-Version': '2022-11-28'
+      }
+    });
+    if (!resp.ok) {
+      throw new Error('Contents API HTTP ' + resp.status + ' — ' + (await resp.text()).substring(0, 150));
+    }
+    return await resp.text();
+  }
+
+  // Rate-limit-aware wait: read headers per GitHub guidance [citation:7]
+  function waitMsFromHeaders(resp, attempt) {
+    var retryAfter = resp.headers.get('retry-after');
+    if (retryAfter) return Number(retryAfter) * 1000;
+    if (resp.headers.get('x-ratelimit-remaining') === '0') {
+      var reset = Number(resp.headers.get('x-ratelimit-reset')) * 1000;
+      return Math.max(reset - Date.now(), 1000);
+    }
+    return Math.min(60000 * Math.pow(2, attempt), 300000);
+  }
+
+  async function runOneQuery(token, query, qIndex) {
+    var url = 'https://api.github.com/search/code?q=' + encodeURIComponent(query) + '&per_page=30';
+    setStatus('Sweep ' + (qIndex + 1) + '/' + QUERIES.length + ': ' + query);
+
+    var resp = await fetch(url, {
+      headers: {
+        'Authorization': 'token ' + token,
+        'Accept': 'application/vnd.github.text-match+json',
+        'X-GitHub-Api-Version': '2022-11-28'
+      }
+    });
+
+    if (!resp.ok) {
+      var errMsg = 'HTTP ' + resp.status;
+      if (resp.status === 401) errMsg += ' — token invalid or expired.';
+      else if (resp.status === 403) errMsg += ' — rate limited or forbidden.';
+      else if (resp.status === 422) errMsg += ' — validation failed; query malformed .';
+      else errMsg += ' — ' + (await resp.text()).substring(0, 200);
+      var err = new Error(errMsg);
+      err.status = resp.status;
+      err.headers = resp.headers;
+      throw err;
+    }
+
+    var data = await resp.json();
+    var items = data.items || [];
+    var newCount = 0;
+
+    for (var i = 0; i < items.length; i++) {
+      var item = items[i];
+      var hits = scanText(extractText(item));
+      for (var h = 0; h < hits.length; h++) {
+        var key = hits[h].value;
+        if (seenKeys[key]) continue;
+        seenKeys[key] = true;
+        allHits.push({
+          name: hits[h].name,
+          value: key,
+          repo: item.repository.full_name,
+          url: item.html_url,
+          htmlUrl: item.html_url
+        });
+        newCount++;
+      }
+    }
+
+    return { items: items.length, total: data.total_count || 0, newKeys: newCount };
+  }
+
+  async function runHunt() {
+    var token = tokenEl.value.trim();
+    if (!token) { setStatus('Token required .', 'error'); return; }
+
+    running = true;
+    stopFlag = false;
+    seenKeys = {};
+    allHits = [];
+    resultsEl.innerHTML = '';
+    previewEl.style.display = 'none';
+    scanBtn.style.display = 'none';
+    stopBtn.style.display = 'inline-block';
+
+    try {
+      for (var q = 0; q < QUERIES.length; q++) {
+        if (stopFlag) { setStatus('Stopped after ' + q + '/' + QUERIES.length + ' sweeps. ' + allHits.length + ' key(s) found.', ''); break; }
+
+        try {
+          var r = await runOneQuery(token, QUERIES[q], q);
+          setStatus('Sweep ' + (q + 1) + '/' + QUERIES.length + ': ' + QUERIES[q] + '\n  files: ' + r.items + ', total: ' + r.total + ', new keys: ' + r.newKeys + ', cumulative: ' + allHits.length);
+          renderResults();
+        } catch (e) {
+          var msg = 'Sweep ' + (q + 1) + ' failed: ' + e.message;
+          setStatus(msg, 'error');
+          if (e.status === 401) break;
+          if (e.status === 403 || e.status === 429) {
+            var wait = waitMsFromHeaders(e.headers, 0);
+            setStatus(msg + '\nWaiting ' + Math.round(wait / 1000) + 's per rate-limit headers [citation:7].', 'error');
+            await sleep(wait);
+          }
+        }
+
+        // Base spacing: 6.5 s under 10 req/min for /search/code
+        if (q < QUERIES.length - 1 && !stopFlag) {
+          var waited = 0;
+          while (waited < 6500 && !stopFlag) { await sleep(500); waited += 500; }
+        }
+      }
+
+      if (!stopFlag) {
+        setStatus('Hunt complete. ' + allHits.length + ' unique key(s) across ' + QUERIES.length + ' sweeps.', allHits.length > 0 ? 'ok' : '');
+      }
+    } finally {
+      running = false;
+      scanBtn.style.display = 'inline-block';
+      stopBtn.style.display = 'none';
+    }
+  }
+
+  window.AR9 = {
+    preview: async function(idx) {
+      var h = allHits[idx];
+      var token = tokenEl.value.trim();
+      if (!token) { setStatus('Token required for preview .', 'error'); return; }
+      previewEl.style.display = 'block';
+      previewLabel.textContent = h.repo + ' — ' + h.name;
+      previewContent.textContent = 'Fetching...';
+      try {
+        var text = await fetchFileContent(h.htmlUrl, token);
+        previewContent.textContent = text;
+      } catch (e) {
+        previewContent.textContent = 'Preview failed: ' + e.message;
+      }
+    },
+    download: async function(idx) {
+      var h = allHits[idx];
+      var token = tokenEl.value.trim();
+      if (!token) { setStatus('Token required for download .', 'error'); return; }
+      try {
+        var text = await fetchFileContent(h.htmlUrl, token);
+        var blob = new Blob([text], { type: 'text/plain' });
+        var a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = h.repo.replace('/', '_') + '_' + h.name.replace(/[^a-z0-9]/gi, '_') + '.txt';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(a.href);
+        setStatus('Downloaded ' + a.download, 'ok');
+      } catch (e) {
+        setStatus('Download failed: ' + e.message, 'error');
+      }
+    }
+  };
+
+  scanBtn.addEventListener('click', runHunt);
+  stopBtn.addEventListener('click', function() { stopFlag = true; setStatus('Stopping...', ''); });
+  tokenEl.addEventListener('keydown', function(e) { if (e.key === 'Enter' && !running) runHunt(); });
+
+})();
+</script>
+</body>
+</html>
