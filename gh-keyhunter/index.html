@@ -1,1 +1,74 @@
-
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>gh-keyhunter</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#0b0f14;color:#e5e7eb;font:14px/1.5 ui-monospace,monospace;padding:16px}
+h1{margin:0 0 4px;font-size:18px}
+.sub{color:#9ca3af;margin:0 0 16px;font-size:12px}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+input,button{padding:10px;border-radius:6px;border:1px solid #1f2937;background:#121821;color:#e5e7eb;font:inherit}
+input[type=text]{flex:1;min-width:220px}
+input[type=number]{width:80px}
+button{background:#3b82f6;border-color:#3b82f6;color:#fff;cursor:pointer}
+button:disabled{opacity:.4;cursor:not-allowed}
+.stats{display:flex;gap:20px;padding:10px 12px;background:#121821;border:1px solid #1f2937;border-radius:8px;margin-bottom:12px}
+.stats b{font-size:16px;color:#3b82f6}
+.stats small{color:#9ca3af;text-transform:uppercase;font-size:10px;letter-spacing:.08em;margin-left:4px}
+#rows{display:grid;gap:6px}
+.hit{background:#121821;border:1px solid #1f2937;border-left:3px solid #ef4444;border-radius:6px;padding:8px 10px;font-size:12px;word-break:break-all}
+.hit .d{color:#ef4444;font-weight:700}
+.hit .m{color:#3b82f6}
+.hit .p{color:#9ca3af;font-size:11px}
+#log{background:#121821;border:1px solid #1f2937;border-radius:6px;padding:8px;color:#9ca3af;font-size:11px;max-height:120px;overflow:auto;white-space:pre-wrap;margin-top:12px}
+</style>
+</head>
+<body>
+<h1>gh-keyhunter</h1>
+<p class="sub">exposed-credential scanner · github code search · streaming</p>
+<div class="row">
+  <input id="q" type="text" value="filename:.env AWS_SECRET_ACCESS_KEY" placeholder="github code search query">
+  <input id="max_files" type="number" min="1" max="5000" value="50">
+  <button id="go">Hunt</button>
+  <button id="stop" disabled>Stop</button>
+</div>
+<div class="stats"><span><b id="seen">0</b><small>files</small></span><span><b id="hits">0</b><small>hits</small></span><span><b id="status">idle</b><small>status</small></span></div>
+<div id="rows"></div>
+<pre id="log"></pre>
+<script>
+const $=id=>document.getElementById(id);
+const q=$("q"),mf=$("max_files"),go=$("go"),stop=$("stop"),rows=$("rows"),log=$("log"),seenEl=$("seen"),hitsEl=$("hits"),statusEl=$("status");
+let es=null;
+const setRun=(r,s)=>{go.disabled=r;stop.disabled=!r;statusEl.textContent=s};
+const logLine=t=>{log.textContent=(t+"\n"+log.textContent).slice(0,8000)};
+const addRow=h=>{
+  const d=document.createElement("div");d.className="hit";
+  const esc=s=>String(s).replace(/[<>&]/g,c=>({"<":"&lt;",">":"&gt;","&":"&amp;"}[c]));
+  d.innerHTML=`<div class="d">${esc(h.detector)} · entropy ${h.entropy}</div>`+
+    `<div class="m">${esc(h.match)}</div>`+
+    `<div class="p">${esc(h.repo)}/${esc(h.path)}</div>`;
+  rows.prepend(d);
+  while(rows.children.length>500)rows.removeChild(rows.lastChild);
+};
+const start=()=>{
+  const qv=q.value.trim();if(!qv)return;
+  rows.innerHTML="";log.textContent="";seenEl.textContent="0";hitsEl.textContent="0";setRun(true,"running");
+  es=new EventSource(`/api/hunt?q=${encodeURIComponent(qv)}&max_files=${mf.value}`);
+  es.onmessage=e=>{
+    let p;try{p=JSON.parse(e.data)}catch{return}
+    if(p.type==="file"){seenEl.textContent=p.seen;hitsEl.textContent=p.hits}
+    else if(p.type==="hit"){hitsEl.textContent=p.hits;addRow(p.hit);logLine(`HIT ${p.hit.detector} → ${p.hit.repo}/${p.hit.path}`)}
+    else if(p.type==="done"){setRun(false,"done");logLine(`done: ${p.seen} files, ${p.hits} hits`);es.close();es=null}
+    else if(p.type==="error"){setRun(false,"error");logLine("error: "+p.message);es.close();es=null}
+  };
+  es.onerror=()=>{setRun(false,"error");logLine("stream error");es&&es.close();es=null};
+};
+const halt=()=>{es&&es.close();es=null;setRun(false,"stopped");logLine("stopped")};
+go.onclick=start;stop.onclick=halt;
+q.onkeydown=e=>{if(e.key==="Enter")start()};
+</script>
+</body>
+</html>
